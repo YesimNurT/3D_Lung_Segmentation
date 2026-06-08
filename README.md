@@ -2,6 +2,8 @@
 
 > Voxel-level lung segmentation from volumetric CT scans, trained with a weighted Dice/IoU loss to handle severe class imbalance.
 
+![Dice](https://img.shields.io/badge/Test%20Dice-0.883-success?style=flat-square)
+![IoU](https://img.shields.io/badge/Test%20IoU-0.791-success?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
 ![TensorFlow](https://img.shields.io/badge/TensorFlow-FF6F00?logo=tensorflow&logoColor=white)
 ![Keras](https://img.shields.io/badge/Keras-D00000?logo=keras&logoColor=white)
