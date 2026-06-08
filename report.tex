@@ -1,0 +1,377 @@
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ────────────────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[top=2.2cm,bottom=2.2cm,left=2.5cm,right=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{setspace}
+\usepackage{cite}
+
+\graphicspath{{figures/}}
+
+% Smaller, slightly condensed captions globally
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+
+\hypersetup{colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black}
+
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\small 3D Lung Segmentation with Attention U-Net}
+\lhead{\small Medical Image Analysis}
+\cfoot{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.6em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection.}{0.5em}{}
+
+\setlength{\parskip}{4pt}
+\onehalfspacing
+
+\begin{document}
+
+% ─────────────────────────── Title Page ──────────────────────────────────────
+\begin{titlepage}
+  \centering
+  \vspace*{2cm}
+  {\LARGE\bfseries 3D Lung Segmentation Using an\\[0.4em]
+  Attention Residual U-Net on Volumetric CT Data\par}
+  \vspace{1cm}
+  \rule{\linewidth}{0.5pt}\\[0.4cm]
+  {\large Medical Image Analysis — Group Project\par}
+  \rule{\linewidth}{0.5pt}
+  \vspace{1.5cm}
+  {\normalsize
+  Yeşim Nur Tortop \quad Ediz Karaali \quad Buse Ercik\\[0.4em]
+  \texttt{\{911967, 911810, 910371\}}\par}
+  \vspace{1.5cm}
+  {\normalsize
+  \textbf{Dataset:} Lung CT Segmentation Challenge (LCTSC)\\[0.3em]
+  \textbf{Framework:} TensorFlow / Keras \quad
+  \textbf{Environment:} Google Colab (GPU)\par}
+  \vfill
+  {\normalsize June 2026}
+\end{titlepage}
+
+% ─────────────────────────── Abstract ────────────────────────────────────────
+\begin{abstract}
+\noindent
+We present a fully volumetric deep-learning pipeline for automatic 3D lung
+segmentation from CT scans. A residual 3D U-Net with soft attention gates is
+trained on 60 patient volumes from the LCTSC dataset at \(64^3\) voxel
+resolution. A combined weighted Dice--IoU loss counteracts the 9:1
+background-to-foreground class imbalance. On-the-fly augmentation (rotation,
+affine transform, elastic deformation) and an adaptive learning-rate schedule
+via \texttt{ReduceLROnPlateau} ensure robust generalisation. After a grid search
+over learning rate and dropout rate, the best model (\(\eta=2\times10^{-4}\),
+dropout\,=\,0.3) is trained for 75 epochs and achieves a mean
+\textbf{Dice = 0.8831} and \textbf{IoU = 0.7913} on the held-out test set.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ─────────────────────────── 1. Introduction ─────────────────────────────────
+\section{Introduction}
+\label{sec:intro}
+
+Precise lung delineation in computed tomography (CT) is a prerequisite for
+nodule detection, radiation-therapy planning, and disease quantification.
+Manual annotation is slow and observer-dependent; automated 3D segmentation is
+therefore clinically essential.
+
+Convolutional encoder--decoder networks, particularly the U-Net
+family~\cite{ronneberger2015,cicek2016}, dominate volumetric medical
+segmentation. Attention gates~\cite{oktay2018} focus the decoder on
+foreground-relevant features, while residual connections~\cite{he2016}
+facilitate the training of deeper networks. We build on these foundations to
+construct a compact yet effective 3D segmentation system and provide a thorough
+experimental evaluation on the LCTSC dataset.
+
+% ─────────────────────────── 2. Dataset ──────────────────────────────────────
+\section{Dataset and Preprocessing}
+\label{sec:data}
+
+\subsection{LCTSC Dataset}
+
+The Lung CT Segmentation Challenge dataset provides 60 patient volumes, each
+stored as a pair of NIfTI files: \texttt{ct.nii.gz} and \texttt{lung.nii.gz}.
+After loading with \texttt{nibabel}, all volumes are resampled to
+\(64\!\times\!64\!\times\!64\) voxels. Mask values \(>0\) are binarised to 1.
+
+\begin{table}[H]
+  \centering
+  \caption{Dataset statistics.}
+  \label{tab:dataset}
+  \begin{tabular}{lc}
+    \toprule
+    \textbf{Property} & \textbf{Value} \\
+    \midrule
+    Patients                        & 60 \\
+    Volume shape                    & \(64^3\) voxels \\
+    Voxel spacing                   & \(5\times5\times5\) mm \\
+    Foreground / Background         & 10.98\% / 89.02\% \\
+    Sparse masks (\(<\!5\%\) fg)    & 0 \\
+    Train / Val / Test split        & 80\% / 10\% / 10\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Visualisation}
+
+Figures~\ref{fig:planes} and~\ref{fig:slices} show a representative patient
+volume across the three anatomical planes and at five axial depths.
+
+\vspace{4pt}
+\noindent
+\begin{minipage}[t]{0.40\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{fig_cell9_0.png}
+  \captionof{figure}{Three-plane view (YZ/XZ/XY) of Case 29555: CT (top)
+             and binary lung mask (bottom).}
+  \label{fig:planes}
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.57\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{fig_cell10_1.png}
+  \captionof{figure}{Axial CT slices (top) and segmentation masks (bottom)
+             at \(z\in\{10,20,30,40,50\}\).}
+  \label{fig:slices}
+\end{minipage}
+\vspace{6pt}
+
+\subsection{Preprocessing}
+
+\textbf{CT windowing.} Values are clipped to \([w_\text{min}, w_\text{max}]\)
+and linearly normalised to \([0,1]\):
+\begin{equation}
+  \hat{x} = \frac{\operatorname{clip}(x,\,w_\text{min},\,w_\text{max}) - w_\text{min}}{w_\text{max}-w_\text{min}}.
+\end{equation}
+
+Figure~\ref{fig:zmean} shows a $z$-axis mean projection of a preprocessed
+volume, confirming the bilateral lung distribution.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.70\linewidth]{fig_cell23_2.png}
+  \caption{Z-index mean projection of a preprocessed CT volume (left) and its
+           segmentation mask (right). Brighter mask regions indicate higher
+           voxel-wise lung density across slices.}
+  \label{fig:zmean}
+\end{figure}
+
+\subsection{Data Augmentation}
+
+On-the-fly augmentation is applied to the training set only via a custom Keras
+\texttt{Sequence} generator:
+
+\begin{itemize}
+  \item \textbf{Rotation:} random angle $\theta\sim\mathcal{U}(-10^\circ,10^\circ)$ about the $z$-axis.
+  \item \textbf{Affine:} scale $\mathbf{s}\sim\mathcal{U}(0.9,1.1)^3$, shift $\mathbf{t}\sim\mathcal{U}(-5,5)^3$.
+  \item \textbf{Elastic deformation:} displacement field $\Delta\mathbf{p}=\alpha\cdot G_\sigma\ast\boldsymbol{\varepsilon}$, $\boldsymbol{\varepsilon}\sim\mathcal{U}(-1,1)^3$.
+\end{itemize}
+
+% ─────────────────────────── 3. Model ────────────────────────────────────────
+\section{Model Architecture}
+\label{sec:arch}
+
+\subsection{Attention Residual 3D U-Net}
+
+The network follows an encoder--bottleneck--decoder design. Each
+\textbf{encoder block} $\ell$ applies three Conv3D--LayerNorm--ReLU triples
+(filters $k_\ell\in\{16,32,64\}$), downsamples via MaxPooling3D, and adds a
+strided residual projection. The \textbf{bottleneck} uses 128 filters with
+30\% dropout. Each \textbf{decoder block} applies a transposed convolution,
+concatenates attention-gated skip features, then upsamples with a residual
+shortcut. A final $1^3$ convolution with sigmoid produces voxel probabilities.
+
+\textbf{Attention gate.} Skip features $\mathbf{x}$ are re-weighted by a
+soft coefficient map $\alpha$ computed from the gating signal $\mathbf{g}$:
+\begin{equation}
+  \alpha = \sigma_2\!\left(\text{Conv}_{1^3}\!\left[\sigma_1\!\left(\text{Conv}_{1^3}(\mathbf{x}) + \text{Conv}_{1^3}(\mathbf{g})\right)\right]\right), \quad
+  \hat{\mathbf{x}} = \alpha\odot\mathbf{x}.
+\end{equation}
+
+Layer Normalisation is used throughout (batch-size-independent), and $\ell_2$
+regularisation (\(\lambda=0.1\)) is applied to all convolution kernels.
+
+\subsection{Loss Function}
+
+A combined weighted Dice--IoU loss addresses the severe class imbalance:
+\begin{equation}
+  \mathcal{L} = \alpha_d\,\mathcal{L}_\text{WDice} + \alpha_u\,\mathcal{L}_\text{WIoU},
+  \quad \alpha_d=0.4,\;\alpha_u=0.6,\;w_\text{fg}=4.0.
+\end{equation}
+
+The foreground weight \(w_\text{fg}=4\) penalises missed lung voxels more
+heavily, compensating for the 9:1 background-to-foreground ratio.
+
+% ─────────────────────────── 4. Training ─────────────────────────────────────
+\section{Training}
+\label{sec:training}
+
+\textbf{Hyperparameter search.} A grid search over
+$\eta\in\{10^{-4}, 2\times10^{-4}\}$ and dropout $\in\{0.3, 0.4\}$ (10 epochs
+each) selected $\eta=2\times10^{-4}$, dropout $=0.3$ (best screening val.\
+loss: 213.73).
+
+\textbf{Full training.} Adam optimiser, 75 epochs, batch size 4.
+\texttt{ModelCheckpoint} saves the best weights (monitored on val.\ loss).
+\texttt{ReduceLROnPlateau} reduces $\eta$ by factor 0.7 after 6 epochs without
+improvement in val.\ Dice (min $\eta=10^{-6}$); the rate was reduced 12 times
+over 75 epochs, reaching $2.77\times10^{-6}$ by epoch 73.
+
+% ─────────────────────────── 5. Results ──────────────────────────────────────
+\section{Experiments and Results}
+\label{sec:results}
+
+\subsection{Quantitative Performance}
+
+\begin{table}[H]
+  \centering
+  \caption{Test-set segmentation performance.}
+  \label{tab:results}
+  \begin{tabular}{lcc}
+    \toprule
+    \textbf{Model} & \textbf{Dice (DSC)} & \textbf{IoU} \\
+    \midrule
+    Attention Residual 3D U-Net & 0.8831 & 0.7913 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[H]
+  \centering
+  \caption{Training and validation metrics at selected epochs.}
+  \label{tab:epochs}
+  \begin{tabular}{r cccc c}
+    \toprule
+    \multirow{2}{*}{\textbf{Epoch}} &
+    \multicolumn{2}{c}{\textbf{Train}} &
+    \multicolumn{2}{c}{\textbf{Validation}} & \textbf{Val. Loss} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+    & Dice & IoU & Dice & IoU & \\
+    \midrule
+     1 & 0.769 & 0.627 & 0.745 & 0.593 & 198.4 \\
+    10 & 0.842 & 0.728 & 0.859 & 0.753 & 109.2 \\
+    25 & 0.885 & 0.794 & 0.892 & 0.804 &  64.2 \\
+    50 & 0.896 & 0.811 & 0.890 & 0.802 &  47.5 \\
+    75 & 0.898 & 0.816 & 0.897 & 0.813 &  44.0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Training Dynamics}
+
+Figure~\ref{fig:loss} shows the loss curves over all 75 epochs. Both curves
+decrease monotonically and remain tightly coupled, confirming stable convergence
+without overfitting.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.78\linewidth]{fig_cell41_3.png}
+  \caption{Combined Dice--IoU loss on training (solid) and validation (dashed)
+           sets over 75 epochs.}
+  \label{fig:loss}
+\end{figure}
+
+\subsection{Qualitative Results}
+
+Figure~\ref{fig:result} displays side-by-side comparisons of the raw CT input,
+the expert ground-truth mask, and the network's predicted binary mask for two
+test-set patients. The model recovers both lung lobes accurately, including the
+bilateral asymmetric shapes that arise from cardiac displacement and pleural anatomy.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.90\linewidth]{pdf_img_6_2.jpeg}
+  \caption{Qualitative test-set results for two patients (rows).
+           \textbf{Left:} axial CT slice.
+           \textbf{Centre:} ground-truth lung mask.
+           \textbf{Right:} predicted binary mask.
+           Predicted boundaries closely match the ground truth across both cases.}
+  \label{fig:result}
+\end{figure}
+
+% ─────────────────────────── 6. Discussion ───────────────────────────────────
+\section{Discussion}
+\label{sec:disc}
+
+\paragraph{Class imbalance.} The combined Dice--IoU loss with
+$w_\text{fg}=4$ effectively focuses the network on the minority lung class.
+Pure cross-entropy would be dominated by the background, yielding poor recall.
+
+\paragraph{Attention gates.} By selectively amplifying lung-relevant encoder
+features, attention gates improve boundary precision — especially around the
+hila and cardiac notch where CT contrast is lower.
+
+\paragraph{Limitations.} The $64^3$ resolution introduces resampling
+artefacts and discards fine-scale structural detail. With only 60 patients the
+dataset is small; larger corpora or pre-trained volumetric backbones
+(e.g.\ Swin UNETR~\cite{hatamizadeh2022}) could further improve performance.
+
+% ─────────────────────────── 7. Conclusion ───────────────────────────────────
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented an attention residual 3D U-Net for volumetric lung segmentation,
+achieving Dice = \textbf{0.8831} and IoU = \textbf{0.7913} on the LCTSC test
+set — competitive results given the 60-patient dataset and \(64^3\) voxel
+resolution. The weighted Dice--IoU loss (\(w_\text{fg}=4\)) was critical for
+handling the 9:1 class imbalance, attention gates improved boundary precision
+near complex anatomy, and Layer Normalisation ensured stable training at the
+small batch size of 4.
+
+The main limitations are the low resampling resolution, which discards
+fine-grained detail, and the small dataset, which restricts anatomical
+diversity. Future work will focus on patch-based training at native resolution
+and semi-supervised learning to exploit unlabelled CT archives.
+
+% ─────────────────────────── References ──────────────────────────────────────
+\begin{thebibliography}{9}
+
+\bibitem{ronneberger2015}
+O.\ Ronneberger, P.\ Fischer, T.\ Brox.
+U-Net: Convolutional networks for biomedical image segmentation.
+\textit{MICCAI}, 2015.
+
+\bibitem{cicek2016}
+Ö.\ Çiçek \textit{et al}.
+3D U-Net: Learning dense volumetric segmentation from sparse annotation.
+\textit{MICCAI}, 2016.
+
+\bibitem{oktay2018}
+O.\ Oktay \textit{et al}.
+Attention U-Net: Learning where to look for the pancreas.
+\textit{MIDL}, 2018.
+
+\bibitem{he2016}
+K.\ He \textit{et al}.
+Deep residual learning for image recognition.
+\textit{CVPR}, 2016.
+
+\bibitem{milletari2016}
+F.\ Milletari, N.\ Navab, S.-A.\ Ahmadi.
+V-Net: Fully convolutional networks for volumetric medical image segmentation.
+\textit{3DV}, 2016.
+
+\bibitem{hatamizadeh2022}
+A.\ Hatamizadeh \textit{et al}.
+Swin UNETR: Swin transformers for semantic segmentation of brain tumors.
+\textit{MICCAI BrainLes Workshop}, 2022.
+
+\end{thebibliography}
+
+\end{document}
